@@ -25,6 +25,9 @@
 //     крит, вампиризм, уклонение, стихия; сохраняется вместе с игрой
 //   * «Бездна» — процедурное подземелье: выбор дверей, стражи этажей,
 //     контрольные точки, тёмный торговец
+//   * Специализации классов (2 ветки на класс) с пассивками и уникальными навыками
+//   * Порт Штормград: рынок редкой экипировки (обновляется ежедневно), рыбалка
+//     с мини-игрой и золотой рыбкой, кухня, собственные задания
 // ============================================================================
 #include <iostream>
 #include <vector>
@@ -268,7 +271,8 @@ enum ItemId {
     I_HP_S, I_HP_L, I_MP_S, I_MP_L, I_PELT, I_FANG, I_ORE, I_SCALE, I_CRYSTAL,
     I_WOLFARMOR, I_SPIDERDAGGER, I_DRAGONARMOR, I_DRAGONSWORD, I_ELIXIR,
     I_BOMB, I_ANTIDOTE, I_HERB, I_MOONFLOWER, I_TROLLCROWN, I_TROLLCLUB,
-    I_ICEBOMB, I_ACID, I_HOLYWATER
+    I_ICEBOMB, I_ACID, I_HOLYWATER,
+    I_FISH, I_PIKE, I_GOLDFISH, I_BOOT, I_SOUP, I_PIKEDISH
 };
 
 void initItems() {
@@ -313,6 +317,12 @@ void initItems() {
     add("Ледяная бомба", BOMB, 0, 0, 42, 0, 38, "Морозный взрыв.");
     add("Кислотная склянка", BOMB, 0, 0, 40, 0, 30, "Разъедает плоть.");
     add("Святая вода", BOMB, 0, 0, 50, 0, 45, "Жжёт нежить и тьму.");
+    add("Карась", MATERIAL, 0, 0, 0, 0, 12, "Свежий речной улов.");
+    add("Щука", MATERIAL, 0, 0, 0, 0, 36, "Зубастая красавица.");
+    add("Золотая рыбка", MATERIAL, 0, 0, 0, 0, 120, "Говорят, исполняет желания.");
+    add("Старый сапог", MATERIAL, 0, 0, 0, 0, 2, "Кому-то он был очень дорог.");
+    add("Уха", HEAL, 0, 0, 60, 0, 25, "Горячая и сытная.");
+    add("Щука в травах", HEAL, 0, 0, 110, 30, 60, "Лучшее блюдо порта.");
     ITEMS[I_BOMB].elem = EL_FIRE;
     ITEMS[I_ICEBOMB].elem = EL_ICE;
     ITEMS[I_ACID].elem = EL_POISON;
@@ -433,7 +443,7 @@ int randomGear(int lvl, int bonus, int minRarity = 0) {
 // ============================================================================
 //  ДАННЫЕ: навыки и классы
 // ============================================================================
-enum SKind { S_DMG, S_HEAL, S_BUFF, S_POISON, S_STUN, S_CRIT, S_GUARD, S_MULTI };
+enum SKind { S_DMG, S_HEAL, S_BUFF, S_POISON, S_STUN, S_CRIT, S_GUARD, S_MULTI, S_WALL, S_BLOOD, S_EXEC, S_PLAGUE };
 struct Skill {
     string name;
     int cls, lvl, cost, kind;
@@ -441,6 +451,7 @@ struct Skill {
     bool magic;
     string desc;
     int elem = 0;
+    int spec = 0;  // 0 — для всех, иначе только для этой специализации
 };
 vector<Skill> SKILLS;
 
@@ -461,8 +472,25 @@ void initSkills() {
         {"Уклонение", 2, 5, 5, S_GUARD, 0, false, "Уворот от следующей атаки"},
         {"Смертельный танец", 2, 8, 15, S_MULTI, 1.1, false, "Три быстрых удара"},
         {"Тень смерти", 2, 10, 20, S_CRIT, 3.4, false, "Почти всегда критует"},
+        // навыки специализаций (уровень 7)
+        {"Стена щитов", 0, 7, 8, S_WALL, 0, false, "Блок следующей атаки + лечение 10%", EL_PHYS, 1},
+        {"Кровавая ярость", 0, 7, 10, S_BLOOD, 2.8, false, "x2.8, но стоит 8% здоровья", EL_PHYS, 2},
+        {"Огненный шторм", 1, 7, 16, S_DMG, 3.0, true, "Огонь x3.0, поджигает", EL_FIRE, 1},
+        {"Ледяная тюрьма", 1, 7, 14, S_STUN, 2.0, true, "Лёд x2.0, почти всегда замораживает", EL_ICE, 2},
+        {"Казнь", 2, 7, 12, S_EXEC, 2.0, false, "x2, а по раненым (<35% HP) x4", EL_PHYS, 1},
+        {"Чумной взрыв", 2, 7, 12, S_PLAGUE, 1.5, false, "Урон и сильный яд на 6 ходов", EL_POISON, 2},
     };
 }
+
+struct SpecInfo { string name, desc; };
+vector<vector<SpecInfo>> SPECS = {
+    {{"Страж", "Щит и стойкость: урон по вам -22%, +3 HP за уровень, навык «Стена щитов»."},
+     {"Берсерк", "Ярость: +15% к атаке, +8% к криту, навык «Кровавая ярость»."}},
+    {{"Пиромант", "Огонь +30%, поджигает вдвое чаще, навык «Огненный шторм»."},
+     {"Криомант", "Лёд +30%, почти всегда замораживает, +2 маны за раунд, навык «Ледяная тюрьма»."}},
+    {{"Убийца", "Крит-урон x2.2, +10% к криту, навык «Казнь» добивает раненых."},
+     {"Отравитель", "Яд вдвое сильнее и дольше, яд на обычных ударах, навык «Чумной взрыв»."}},
+};
 
 struct ClassInfo {
     string name, desc, passive;
@@ -521,14 +549,14 @@ struct Loc {
     vector<pair<int, int>> gather;  // (предмет, вес)
 };
 vector<Loc> LOCS;
-enum LocId { L_VILLAGE, L_FOREST, L_ROAD, L_CAVE, L_RUINS, L_DUNGEON, L_MOUNTAINS, L_LAIR };
+enum LocId { L_VILLAGE, L_FOREST, L_ROAD, L_CAVE, L_RUINS, L_DUNGEON, L_MOUNTAINS, L_LAIR, L_PORT };
 
 void initLocs() {
     LOCS = {
         {"Деревня Рассвет", "Тихая деревня у подножия гор. Здесь есть всё нужное.", true, {1, 2}, {}, 1, {}},
         {"Тёмный лес", "Древние деревья едва пропускают свет.", false, {0, 3, 4},
          {E_RAT, E_WOLF, E_GOBLIN, E_SPIDER}, 1, {{I_HERB, 60}, {I_MOONFLOWER, 20}}},
-        {"Разбойничий тракт", "Дорога, на которой пропадают торговцы.", false, {0, 4},
+        {"Разбойничий тракт", "Дорога, на которой пропадают торговцы.", false, {0, 4, 8},
          {E_GOBLIN, E_BANDIT, E_WOLF}, 2, {{I_HERB, 50}, {I_ORE, 20}}},
         {"Паучья пещера", "Стены затянуты липкой паутиной.", false, {1, 5},
          {E_SPIDER, E_SKELETON, E_RAT}, 3, {{I_ORE, 40}, {I_FANG, 30}, {I_CRYSTAL, 8}}},
@@ -540,6 +568,7 @@ void initLocs() {
          {E_OGRE, E_TROLL, E_DARKMAGE}, 8, {{I_ORE, 50}, {I_CRYSTAL, 25}, {I_HERB, 15}}},
         {"Логово дракона", "Воздух дрожит от жара. Кругом кости и золото.", false, {6},
          {E_GOLEM, E_OGRE}, 10, {{I_ORE, 40}, {I_CRYSTAL, 40}, {I_SCALE, 5}}},
+        {"Порт Штормград", "Шумный порт: крики чаек, запах соли и смолы.", true, {2}, {}, 3, {}},
     };
 }
 int enemyTier(int ei) {
@@ -553,6 +582,7 @@ enum QType { Q_KILL, Q_COLLECT };
 struct Quest {
     string title, desc;
     int type, target, count, gold, xp, item, minLvl;
+    int town = 0;  // 0 — деревня, 1 — порт
 };
 vector<Quest> QUESTS;
 void initQuests() {
@@ -568,6 +598,10 @@ void initQuests() {
         {"Лунный цветок", "Алхимику нужны 3 лунных цветка.", Q_COLLECT, I_MOONFLOWER, 3, 90, 120, I_ANTIDOTE, 2},
         {"Король троллей", "Грок правит подземельем. Свергните его!", Q_KILL, E_TROLLKING, 1, 600, 900, I_ELIXIR, 6},
         {"Паучья зачистка", "Очистите пещеру: убейте 5 пауков.", Q_KILL, E_SPIDER, 5, 130, 160, I_BOMB, 3},
+        {"Свежий улов", "Трактирщик хочет 5 карасей для ухи.", Q_COLLECT, I_FISH, 5, 70, 90, I_HP_L, 3, 1},
+        {"Контрабандисты", "Убейте 5 бандитов на тракте.", Q_KILL, E_BANDIT, 5, 160, 200, I_ICEBOMB, 4, 1},
+        {"Золотая мечта", "Старый рыбак мечтает увидеть золотую рыбку.", Q_COLLECT, I_GOLDFISH, 1, 150, 150, I_ELIXIR, 3, 1},
+        {"Нежить в доках", "Скелеты лезут из руин. Убейте 4.", Q_KILL, E_SKELETON, 4, 220, 300, I_HOLYWATER, 5, 1},
     };
 }
 
@@ -596,6 +630,11 @@ vector<Recipe> ALCH = {
     {I_HOLYWATER, {{I_MOONFLOWER, 2}, {I_CRYSTAL, 1}}, 15},
 };
 
+vector<Recipe> COOK = {
+    {I_SOUP, {{I_FISH, 2}, {I_HERB, 1}}, 0},
+    {I_PIKEDISH, {{I_PIKE, 1}, {I_HERB, 2}, {I_MOONFLOWER, 1}}, 5},
+};
+
 struct Comp {
     string name, desc;
     int cost, kind;  // 0 лучница, 1 жрец, 2 рыцарь
@@ -608,7 +647,7 @@ vector<Comp> COMPS = {
 };
 
 enum { A_FIRST, A_HUNTER, A_VET, A_MASTER, A_DRAGON, A_KING, A_RICH, A_ELITE, A_ARENA,
-       A_SMITH, A_ALCH, A_FRIEND, A_GAMBLER, A_COLLECTOR, A_LEGEND, A_DEPTH, A_DEEP, A_COUNT };
+       A_SMITH, A_ALCH, A_FRIEND, A_GAMBLER, A_COLLECTOR, A_LEGEND, A_DEPTH, A_DEEP, A_FISHER, A_COUNT };
 struct Ach { string name, desc; };
 vector<Ach> ACHS = {
     {"Первая кровь", "Победите первого врага"},
@@ -628,6 +667,7 @@ vector<Ach> ACHS = {
     {"Легенда", "Найдите легендарный предмет"},
     {"Исследователь Бездны", "Пройдите 5 этажей Бездны"},
     {"Покоритель Бездны", "Пройдите 10 этажей Бездны"},
+    {"Рыбак", "Поймайте 20 рыб"},
 };
 
 // ============================================================================
@@ -664,21 +704,27 @@ struct Player {
     unsigned ach = 0;
     int eliteKills = 0, diceWins = 0, arenaWins = 0;
     int maxHit = 0, bestFloor = 0;
+    int spec = 0, fishCaught = 0, marketDay = 0;  // специализация (0 — нет), рыбалка, рынок порта
+    bool specAsked = false;
+    vector<int> market;
     vector<int> beast;
     // временные боевые статусы
     int poison = 0, buff = 0, stun = 0, burn = 0;
     bool guard = false;
 
-    int maxHp() const { int v = baseHp; for (int i = 0; i < 3; i++) v += ITEMS[eq[i]].hp; return v; }
+    int maxHp() const { int v = baseHp + (cls == 0 && spec == 1 ? 3 * level : 0); for (int i = 0; i < 3; i++) v += ITEMS[eq[i]].hp; return v; }
     int maxMp() const { int v = baseMp; for (int i = 0; i < 3; i++) v += ITEMS[eq[i]].mp; return v; }
     int equipAtk() const { int v = sharp; for (int i = 0; i < 3; i++) v += ITEMS[eq[i]].atk; return v; }
-    int attack() const { return str + equipAtk() + (buff > 0 ? str / 2 + 2 : 0); }
+    int attack() const {
+        int a = str + equipAtk() + (buff > 0 ? str / 2 + 2 : 0);
+        return cls == 0 && spec == 2 ? a * 115 / 100 : a;
+    }
     int defense() const { int v = def; for (int i = 0; i < 3; i++) v += ITEMS[eq[i]].def; return v; }
     int magic() const { return intl + equipAtk() / 2; }
     int eqSum(int Item::*f) const { int v = 0; for (int i = 0; i < 3; i++) v += ITEMS[eq[i]].*f; return v; }
     int steal() const { return eqSum(&Item::steal); }
     int weaponElem() const { return ITEMS[eq[0]].elem; }
-    int critChance() const { return min(60, 5 + agi / 2 + (cls == 2 ? 10 : 0) + eqSum(&Item::crit)); }
+    int critChance() const { return min(60, 5 + agi / 2 + (cls == 2 ? 10 : 0) + (cls == 0 && spec == 2 ? 8 : 0) + (cls == 2 && spec == 1 ? 10 : 0) + eqSum(&Item::crit)); }
     int dodge() const { return min(40, agi + eqSum(&Item::dodge) + (weather == WX_FOG ? 10 : 0)); }
     int hour() const { return tick % 24; }
     int day() const { return tick / 24 + 1; }
@@ -701,6 +747,9 @@ struct Player {
     void ensureBeast() { if (beast.size() < ENEMIES.size()) beast.resize(ENEMIES.size(), 0); }
 };
 
+string className(const Player& p) {
+    return CLASSES[p.cls].name + (p.spec > 0 ? " (" + SPECS[p.cls][p.spec - 1].name + ")" : string(""));
+}
 string repTitle(int r) {
     return r >= 100 ? "Герой деревни" : r >= 50 ? "Уважаемый гость" : r >= 20 ? "Знакомый" : "Незнакомец";
 }
@@ -754,6 +803,7 @@ void checkAch(Player& p) {
     if (all) unlockAch(p, A_COLLECTOR);
     if (p.bestFloor >= 5) unlockAch(p, A_DEPTH);
     if (p.bestFloor >= 10) unlockAch(p, A_DEEP);
+    if (p.fishCaught >= 20) unlockAch(p, A_FISHER);
 }
 
 // ============================================================================
@@ -762,7 +812,7 @@ void checkAch(Player& p) {
 void drawHud(const Player& p) {
     const Loc& L = LOCS[p.loc];
     vector<string> v;
-    v.push_back(lr(bold(p.name) + gray("  " + CLASSES[p.cls].name + ", ур. " + to_string(p.level)),
+    v.push_back(lr(bold(p.name) + gray("  " + className(p) + ", ур. " + to_string(p.level)),
                    yellow("● " + to_string(p.gold) + " зол.")));
     v.push_back(lr(timeStr(p), weatherStr(p.weather)));
     v.push_back("HP " + bar(p.hp, p.maxHp(), 30, hpColor(p.hp, p.maxHp())) + " " + to_string(p.hp) + "/" + to_string(p.maxHp()));
@@ -789,7 +839,7 @@ void drawEquipment(const Player& p) {
 
 void characterSheet(const Player& p) {
     vector<string> v;
-    v.push_back(lr(bold(p.name), gray(CLASSES[p.cls].name + " • ур. " + to_string(p.level))));
+    v.push_back(lr(bold(p.name), gray(className(p) + " • ур. " + to_string(p.level))));
     v.push_back("HP " + bar(p.hp, p.maxHp(), 30, hpColor(p.hp, p.maxHp())) + " " + to_string(p.hp) + "/" + to_string(p.maxHp()));
     v.push_back("MP " + bar(p.mp, p.maxMp(), 30, Col::BLUE) + " " + to_string(p.mp) + "/" + to_string(p.maxMp()));
     v.push_back("XP " + bar(p.xp, p.xpNeed(), 30, Col::YELLOW) + " " + to_string(p.xp) + "/" + to_string(p.xpNeed()));
@@ -812,11 +862,13 @@ void characterSheet(const Player& p) {
     drawEquipment(p);
     vector<string> sk;
     for (auto& s : SKILLS)
-        if (s.cls == p.cls) {
+        if (s.cls == p.cls && (s.spec == 0 || s.spec == p.spec)) {
             bool open = s.lvl <= p.level;
-            string line = (open ? green("✓ ") : gray("✗ ")) + (open ? bold(s.name) : gray(s.name)) +
-                   gray("  " + to_string(s.cost) + " MP, ур." + to_string(s.lvl) + " — " + s.desc);
-            sk.push_back(line);
+            string head = (open ? green("✓ ") : gray("✗ ")) + (open ? bold(s.name) : gray(s.name)) +
+                          gray("  " + to_string(s.cost) + " MP, ур." + to_string(s.lvl));
+            string line = head + gray(" — " + s.desc);
+            if (vlen(line) <= W - 2) sk.push_back(line);
+            else { sk.push_back(head); sk.push_back("    " + gray(s.desc)); }
         }
     panel("Навыки", sk, Col::MAGENTA);
 }
@@ -840,11 +892,30 @@ void allocPoints(Player& p) {
         good("Очко потрачено.");
     }
 }
+void chooseSpec(Player& p) {
+    p.specAsked = true;
+    auto& S = SPECS[p.cls];
+    vector<string> v;
+    for (size_t i = 0; i < S.size(); i++) {
+        v.push_back(key((int)i + 1, bold(S[i].name)));
+        for (auto& l : wrapText(S[i].desc, W - 8)) v.push_back("     " + gray(l));
+    }
+    v.push_back(key(0, "Решу позже (меню «Персонаж»)"));
+    cout << "\n";
+    panel("Специализация — выбор окончательный", v, Col::YELLOW);
+    int c = askInt(0, (int)S.size());
+    if (c == 0) return;
+    if (!askYesNo("Выбрать «" + S[c - 1].name + "»? Изменить выбор будет нельзя.")) return;
+    p.spec = c;
+    gain("Вы стали: " + bold(S[c - 1].name) + "!");
+    p.clampVitals();
+}
 void characterMenu(Player& p) {
     characterSheet(p);
     if (p.points > 0) {
         if (askYesNo("У вас есть свободные очки (" + to_string(p.points) + "). Распределить?")) allocPoints(p);
     }
+    if (p.level >= 5 && p.spec == 0 && askYesNo("Вам доступна специализация класса. Выбрать сейчас?")) chooseSpec(p);
 }
 
 // ============================================================================
@@ -982,7 +1053,9 @@ void levelUp(Player& p) {
         banner("УРОВЕНЬ " + to_string(p.level) + "!", Col::YELLOW);
         good("Здоровье и мана полностью восстановлены. " + yellow("+3 свободных очка"));
         for (auto& s : SKILLS)
-            if (s.cls == p.cls && s.lvl == p.level) gain("Новый навык: " + bold(s.name) + gray(" — " + s.desc));
+            if (s.cls == p.cls && s.lvl == p.level && (s.spec == 0 || s.spec == p.spec))
+                gain("Новый навык: " + bold(s.name) + gray(" — " + s.desc));
+        if (p.level == 5 && p.spec == 0) gain("Открыта специализация класса! Выберите её в меню «Персонаж».");
     }
 }
 
@@ -1084,7 +1157,7 @@ void drawCombat(const Player& p, const Foe& f, int ePoison, int eStun, int eBurn
     if (p.burn) pt += orange("[горю] ");
     if (p.buff) pt += yellow("[сила] ");
     if (p.guard) pt += cyan("[уклонение]");
-    v.push_back(lr(bold(p.name) + gray(" " + CLASSES[p.cls].name), pt));
+    v.push_back(lr(bold(p.name) + gray(" " + className(p)), pt));
     v.push_back("HP " + bar(p.hp, p.maxHp(), 28, hpColor(p.hp, p.maxHp())) + " " + to_string(max(0, p.hp)) + "/" + to_string(p.maxHp()));
     v.push_back("MP " + bar(p.mp, p.maxMp(), 28, Col::BLUE) + " " + to_string(p.mp) + "/" + to_string(p.maxMp()));
     v.push_back("Пр " + bar(charge, 100, 28, Col::ORANGE) + " " + (charge >= 100 ? yellow("ГОТОВ!") : to_string(charge) + "%"));
@@ -1115,13 +1188,15 @@ int combat(Player& p, Foe f, bool arena = false) {
     int result = -1;
     auto addCharge = [&](int n) { charge = min(100, charge + n); };
     auto hurt = [&](int d, const string& src) {
-        if (p.cls == 0) d = max(1, d * 90 / 100);
+        if (p.cls == 0) d = max(1, d * (p.spec == 1 ? 78 : 90) / 100);
         p.hp -= d;
         addCharge(12);
         say(red(src) + " наносит вам " + red(bold(to_string(d))) + " урона.");
     };
     // удар игрока по врагу: учитывает стихии, вампиризм и поджог
     auto hit = [&](double raw, int el, bool magic, bool canSteal) {
+        if (p.cls == 1 && p.spec == 1 && el == EL_FIRE) raw *= 1.3;
+        if (p.cls == 1 && p.spec == 2 && el == EL_ICE) raw *= 1.3;
         double m = elemMult(f, el);
         int d = calcDmg(raw * m, magic ? f.def / 2 : f.def);
         f.hp -= d;
@@ -1132,7 +1207,7 @@ int combat(Player& p, Foe f, bool arena = false) {
             int h = min(p.maxHp() - p.hp, max(1, d * p.steal() / 100));
             if (h > 0) { p.hp += h; say(green("Вампиризм: +" + to_string(h) + " HP")); }
         }
-        if (el == EL_FIRE && eBurn == 0 && f.resist != EL_FIRE && f.hp > 0 && chance(35)) {
+        if (el == EL_FIRE && eBurn == 0 && f.resist != EL_FIRE && f.hp > 0 && chance(p.cls == 1 && p.spec == 1 ? 70 : 35)) {
             eBurn = 3;
             say(orange("Враг загорается!"));
         }
@@ -1153,14 +1228,18 @@ int combat(Player& p, Foe f, bool arena = false) {
             int c = askInt(1, 5);
             if (c == 1) {
                 bool crit = chance(p.critChance());
-                int d = hit(p.attack() * (crit ? 1.7 : 1.0), p.weaponElem(), false, true);
+                int d = hit(p.attack() * (crit ? (p.cls == 2 && p.spec == 1 ? 2.2 : 1.7) : 1.0), p.weaponElem(), false, true);
                 if (crit) say(yellow("КРИТИЧЕСКИЙ УДАР! ") + "Вы наносите " + red(bold(to_string(d))));
                 else say("Вы бьёте врага: " + red(to_string(d)));
                 addCharge(10);
+                if (p.cls == 2 && p.spec == 2 && f.hp > 0 && f.resist != EL_POISON && chance(25)) {
+                    ePoison = max(ePoison, 3);
+                    say("Клинок отравляет врага!");
+                }
                 acted = true;
             } else if (c == 2) {
                 vector<const Skill*> av;
-                for (auto& s : SKILLS) if (s.cls == p.cls && s.lvl <= p.level) av.push_back(&s);
+                for (auto& s : SKILLS) if (s.cls == p.cls && s.lvl <= p.level && (s.spec == 0 || s.spec == p.spec)) av.push_back(&s);
                 for (size_t i = 0; i < av.size(); i++) {
                     string cs = to_string(av[i]->cost) + " MP";
                     say(key((int)i + 1, bold(av[i]->name)) + " " + (p.mp >= av[i]->cost ? blue(cs) : gray(cs)) + gray(" — " + av[i]->desc));
@@ -1184,7 +1263,7 @@ int combat(Player& p, Foe f, bool arena = false) {
                         int d = hit(base * s.mult, el, s.magic, true);
                         say("Урон: " + red(bold(to_string(d))));
                         if (f.hp > 0) {
-                            if (chance(f.boss ? 25 : (el == EL_ICE ? 70 : 65))) { eStun = 1; good(el == EL_ICE ? "Враг заморожен!" : "Враг оглушён!"); }
+                            if (chance(f.boss ? 25 : (el == EL_ICE ? (p.cls == 1 && p.spec == 2 ? 92 : 70) : 65))) { eStun = 1; good(el == EL_ICE ? "Враг заморожен!" : "Враг оглушён!"); }
                             else if (f.boss) note("Босс сопротивляется оглушению.");
                         }
                         break;
@@ -1199,13 +1278,42 @@ int combat(Player& p, Foe f, bool arena = false) {
                         int d = hit(base * s.mult, el, false, true);
                         say("Урон: " + red(to_string(d)));
                         if (f.resist == EL_POISON) note("Враг устойчив к яду.");
-                        else { ePoison = 4; say("Враг " + green("отравлен") + "!"); }
+                        else { ePoison = (p.cls == 2 && p.spec == 2) ? 6 : 4; say("Враг " + green("отравлен") + "!"); }
                         break;
                     }
                     case S_MULTI: {
                         int tot = 0;
                         for (int i = 0; i < 3; i++) tot += hit(base * s.mult, el, false, true);
                         say("Три удара, суммарный урон: " + red(bold(to_string(tot))));
+                        break;
+                    }
+                    case S_WALL: {
+                        p.guard = true;
+                        int h = min(p.maxHp() - p.hp, p.maxHp() / 10);
+                        p.hp += h;
+                        good("Вы смыкаете щит: следующая атака будет отражена" + (h > 0 ? " (+" + to_string(h) + " HP)" : string("")) + ".");
+                        break;
+                    }
+                    case S_BLOOD: {
+                        int self = max(1, p.maxHp() * 8 / 100);
+                        if (p.hp <= self + 1) { bad("Слишком мало здоровья для этого приёма!"); p.mp += s.cost; continue; }
+                        int d = hit(base * s.mult, el, false, true);
+                        p.hp -= self;
+                        say("Урон: " + red(bold(to_string(d))) + gray("  (цена: " + to_string(self) + " HP)"));
+                        addCharge(25);
+                        break;
+                    }
+                    case S_EXEC: {
+                        bool exe = f.hp * 100 < f.maxhp * 35;
+                        int d = hit(base * s.mult * (exe ? 2.0 : 1.0), el, false, true);
+                        say((exe ? orange("ДОБИВАНИЕ! ") : string("")) + "Урон: " + red(bold(to_string(d))));
+                        break;
+                    }
+                    case S_PLAGUE: {
+                        int d = hit(base * s.mult, el, false, true);
+                        say("Урон: " + red(bold(to_string(d))));
+                        if (f.resist == EL_POISON) note("Враг устойчив к яду.");
+                        else { ePoison = 6; say("Враг заражён " + green("чумой") + "!"); }
                         break;
                     }
                     case S_HEAL: {
@@ -1288,7 +1396,7 @@ int combat(Player& p, Foe f, bool arena = false) {
         }
         // яд и огонь на враге
         if (ePoison > 0) {
-            int d = 4 + p.level;
+            int d = (4 + p.level) * (p.cls == 2 && p.spec == 2 ? 2 : 1);
             f.hp -= d; ePoison--;
             say(f.name + " страдает от яда: " + red("-" + to_string(d)));
         }
@@ -1369,7 +1477,7 @@ int combat(Player& p, Foe f, bool arena = false) {
             say(orange("Огонь") + " жжёт вас: " + red(to_string(d)));
         }
         if (p.cls == 1) {
-            int m = min(p.maxMp() - p.mp, 2 + p.level / 3);
+            int m = min(p.maxMp() - p.mp, 2 + p.level / 3 + (p.spec == 2 ? 2 : 0));
             if (m > 0) { p.mp += m; say(blue("Поток маны: +" + to_string(m) + " MP")); }
         }
         if (p.buff > 0) p.buff--;
@@ -1622,7 +1730,7 @@ void tavernMenu(Player& p) {
     };
     while (true) {
         cout << "\n";
-        panel("Таверна «Пьяный грифон»", {lr("Золото: " + yellow(to_string(p.gold)), gray(timeStr(p)))}, Col::YELLOW);
+        panel(p.loc == L_PORT ? "Таверна «Солёный кракен»" : "Таверна «Пьяный грифон»", {lr("Золото: " + yellow(to_string(p.gold)), gray(timeStr(p)))}, Col::YELLOW);
         grid({key(1, "Снять комнату (10 зол.)"), key(2, "Послушать слухи"),
               key(3, "Выпить эля (6 зол.)"), key(4, "Азартные игры"),
               key(5, "Наёмники"), key(0, "Выйти")}, 2);
@@ -1770,11 +1878,12 @@ void questBoard(Player& p) {
         struct Opt { int kind, id; };  // 1 взять, 2 сдать, 3 взять заказ, 4 сдать заказ
         vector<Opt> opts;
         vector<string> v;
-        v.push_back(bold("Задания старосты"));
+        v.push_back(bold(p.loc == L_PORT ? "Задания порта" : "Задания старосты"));
         bool any = false;
         for (size_t i = 0; i < QUESTS.size(); i++) {
             int st = p.quest.count((int)i) ? p.quest.at((int)i) : 0;
             const Quest& Q = QUESTS[i];
+            if (Q.town != (p.loc == L_PORT ? 1 : 0)) continue;
             if (st == 0 && p.level >= Q.minLvl) {
                 opts.push_back({1, (int)i}); any = true;
                 v.push_back(key((int)opts.size(), cyan("[Взять] ") + Q.title) + gray("  " + to_string(Q.gold) + " зол., " + to_string(Q.xp) + " оп."));
@@ -1791,12 +1900,18 @@ void questBoard(Player& p) {
         v.push_back("");
         v.push_back(bold("Заказ дня") + gray("  (обновляется каждый день)"));
         const EnemyT& be = ENEMIES[p.bntEnemy];
-        string bt = "Убить: " + be.name + " x" + to_string(p.bntNeed) + gray("  " + to_string(p.bntGold) + " зол., " + to_string(p.bntXp) + " оп.");
-        if (p.bntState == 0) { opts.push_back({3, 0}); v.push_back(key((int)opts.size(), cyan("[Взять] ") + bt)); }
-        else if (p.bntState == 1) {
+        string bt = "Убить: " + be.name + " x" + to_string(p.bntNeed);
+        string reward = gray("Награда: " + to_string(p.bntGold) + " зол., " + to_string(p.bntXp) + " оп.");
+        if (p.bntState == 0) {
+            opts.push_back({3, 0});
+            v.push_back(key((int)opts.size(), cyan("[Взять] ") + bt));
+            v.push_back("     " + reward);
+        } else if (p.bntState == 1) {
             bool done = p.bntProg >= p.bntNeed;
             opts.push_back({4, 0});
-            v.push_back(key((int)opts.size(), (done ? green("[Сдать] ") : yellow("[В работе] ")) + bt) + gray("  " + to_string(min(p.bntProg, p.bntNeed)) + "/" + to_string(p.bntNeed)));
+            v.push_back(key((int)opts.size(), (done ? green("[Сдать] ") : yellow("[В работе] ")) + bt) +
+                        gray("  " + to_string(min(p.bntProg, p.bntNeed)) + "/" + to_string(p.bntNeed)));
+            v.push_back("     " + reward);
         } else v.push_back(green("  ✓ Заказ дня выполнен. Приходите завтра."));
         v.push_back("");
         v.push_back(key(0, "Назад"));
@@ -2172,6 +2287,111 @@ void bossFight(Player& p, int ei) {
 }
 
 // ============================================================================
+//  ПОРТ ШТОРМГРАД: рынок редкой экипировки, рыбалка, кухня
+// ============================================================================
+void sellMenu(Player& p) {
+    vector<int> ids;
+    for (auto& kv : p.inv) ids.push_back(kv.first);
+    if (ids.empty()) { note("Продавать нечего."); return; }
+    vector<string> s;
+    for (size_t i = 0; i < ids.size(); i++)
+        s.push_back(padR(key((int)i + 1, itemName(ids[i]) + gray(" x" + to_string(p.inv[ids[i]]))), 42) +
+                    padL(yellow(to_string(max(1, ITEMS[ids[i]].price / 2))) + " зол.", 14));
+    s.push_back(key(0, "Назад"));
+    panel("Продажа", s, Col::YELLOW);
+    int k = askInt(0, (int)ids.size());
+    if (k == 0) return;
+    int id = ids[k - 1];
+    int q = askQty(p.count(id));
+    if (q <= 0) return;
+    int sum = max(1, ITEMS[id].price / 2) * q;
+    p.take(id, q);
+    p.gold += sum;
+    good("Продано: " + itemName(id) + " x" + to_string(q) + " за " + yellow(to_string(sum)) + " зол.");
+}
+
+void marketMenu(Player& p) {
+    if (p.marketDay != p.day() || p.market.size() != 3) {
+        p.marketDay = p.day();
+        p.market.clear();
+        for (int i = 0; i < 3; i++) p.market.push_back(randomGear(p.level, 8, 1));
+    }
+    while (true) {
+        vector<string> v;
+        v.push_back(gray("Редкие товары со всего света. Ассортимент меняется каждый день."));
+        for (size_t i = 0; i < p.market.size(); i++) {
+            int id = p.market[i];
+            if (id == 0) { v.push_back(gray("   — продано —")); continue; }
+            int price = ITEMS[id].price;
+            v.push_back(key((int)i + 1, itemName(id)) + "  " + (p.gold >= price ? yellow(to_string(price)) : gray(to_string(price))) + " зол.");
+            v.push_back("      " + gray(statsStr(ITEMS[id])));
+        }
+        v.push_back("");
+        v.push_back(lr("Золото: " + yellow(to_string(p.gold)), key(4, "Продать") + "   " + key(0, "Выйти")));
+        cout << "\n";
+        panel("Рынок Штормграда", v, Col::YELLOW);
+        int c = askInt(0, 4);
+        if (c == 0) return;
+        if (c == 4) { sellMenu(p); continue; }
+        int id = p.market[c - 1];
+        if (id == 0) { note("Этот товар уже продан."); continue; }
+        int price = ITEMS[id].price;
+        if (p.gold < price) { bad("Не хватает золота."); continue; }
+        p.gold -= price;
+        p.market[c - 1] = 0;
+        receiveGear(p, id, nullptr);
+    }
+}
+
+void goldfishWish(Player& p) {
+    banner("ЗОЛОТАЯ РЫБКА!", Col::YELLOW);
+    say("Рыбка шепчет: «Отпусти меня — и я исполню одно желание».");
+    grid({key(1, "Богатство (300 золота)"), key(2, "Мудрость (+2 очка характеристик)"), key(3, "Сокровище (редкая вещь)"),
+          key(4, "Оставить рыбку себе")}, 1);
+    int c = askInt(1, 4);
+    if (c == 4) { p.add(I_GOLDFISH); good("Вы оставляете рыбку при себе."); return; }
+    if (c == 1) { p.gold += 300; gain("С неба сыплется " + yellow("300") + " золота!"); }
+    else if (c == 2) { p.points += 2; gain("Вы чувствуете прилив сил: " + yellow("+2 очка характеристик")); }
+    else receiveGear(p, randomGear(p.level, 10, 2), nullptr);
+}
+
+void fishingMenu(Player& p) {
+    cout << "\n";
+    panelText("Причал", "Старый рыбак протягивает вам удочку. «Не торопись, сынок: рыба любит терпеливых. "
+                        "Когда поплавок дрожит — жди. Когда уходит под воду — подсекай!»", Col::BLUE);
+    while (true) {
+        grid({key(1, "Забросить удочку (1 час)"), key(0, "Уйти")}, 2);
+        if (askInt(0, 1) == 0) return;
+        passTime(p, 1);
+        say("Вы забрасываете удочку и замираете в ожидании...");
+        bool caught = false, done = false;
+        for (int round = 1; round <= 4 && !done; round++) {
+            int phase = round == 4 ? 1 : (chance(45) ? 1 : 0);
+            bool blurry = chance(20);  // иногда не разобрать, что происходит
+            if (blurry) say("Поплавок качнулся... " + gray("(не разобрать)"));
+            else say(phase ? "Поплавок резко уходит под воду!" : "Поплавок слегка подрагивает...");
+            grid({key(1, "Подсечь"), key(2, "Подождать")}, 2);
+            int a = askInt(1, 2);
+            if (phase == 1) {
+                if (a == 1) { caught = true; done = true; }
+                else { bad("Вы замешкались — рыба сорвалась."); done = true; }
+            } else {
+                if (a == 2) note("Вы терпеливо ждёте...");
+                else if (chance(10 + p.agi / 2)) { note("Рановато, но рыба всё ещё рядом..."); }
+                else { bad("Вы дёрнули слишком рано — рыба испугалась."); done = true; }
+            }
+        }
+        if (!caught) continue;
+        int r = rnd(1, 100) + (p.weather == WX_RAIN ? 5 : 0);
+        int id = r <= 55 ? I_FISH : r <= 83 ? I_PIKE : r <= 87 ? I_GOLDFISH : r <= 100 ? I_BOOT : I_PIKE;
+        p.fishCaught++;
+        if (id == I_GOLDFISH) goldfishWish(p);
+        else { p.add(id); gain("Улов: " + itemName(id)); }
+        checkAch(p);
+    }
+}
+
+// ============================================================================
 //  БЕЗДНА: процедурно генерируемое подземелье
 //  Каждый этаж — 4 комнаты (на выбор две двери со смутной подсказкой) и страж.
 //  Враги и награды растут с глубиной; каждые 3 этажа — контрольная точка.
@@ -2408,9 +2628,11 @@ bool saveGame(const Player& p, int slot) {
     w("bless", p.blessFights); w("nextBuff", p.nextBuff); w("ach", p.ach);
     w("elite", p.eliteKills); w("dice", p.diceWins); w("arena", p.arenaWins);
     w("maxHit", p.maxHit); w("bestFloor", p.bestFloor);
+    w("spec", p.spec); w("specAsked", p.specAsked); w("fish", p.fishCaught); w("marketDay", p.marketDay);
     vector<int> gens;  // сгенерированная экипировка, на которую ссылается игрок
     for (int i = 0; i < 3; i++) if (p.eq[i] >= STATIC_ITEMS) gens.push_back(p.eq[i]);
     for (auto& kv : p.inv) if (kv.first >= STATIC_ITEMS) gens.push_back(kv.first);
+    for (int id : p.market) if (id >= STATIC_ITEMS) gens.push_back(id);
     sort(gens.begin(), gens.end());
     gens.erase(unique(gens.begin(), gens.end()), gens.end());
     for (int id : gens) {
@@ -2424,6 +2646,8 @@ bool saveGame(const Player& p, int slot) {
     for (auto& kv : p.quest) f << " " << kv.first << ":" << kv.second << ":" << (p.qprog.count(kv.first) ? p.qprog.at(kv.first) : 0);
     f << "\nbeast";
     for (int b : p.beast) f << " " << b;
+    f << "\nmarket";
+    for (int id : p.market) f << " " << id;
     f << "\n";
     return (bool)f;
 }
@@ -2505,6 +2729,9 @@ bool loadGame(Player& p, int slot) {
     q.blessFights = max(0, gi("bless", 0)); q.nextBuff = max(0, gi("nextBuff", 0));
     q.ach = (unsigned)gi("ach", 0);
     q.maxHit = max(0, gi("maxHit", 0)); q.bestFloor = max(0, gi("bestFloor", 0));
+    q.spec = gi("spec", 0);
+    if (q.spec < 0 || q.spec > 2) q.spec = 0;
+    q.specAsked = gi("specAsked", 0) != 0; q.fishCaught = max(0, gi("fish", 0)); q.marketDay = gi("marketDay", 0);
     q.eliteKills = max(0, gi("elite", 0)); q.diceWins = max(0, gi("dice", 0)); q.arenaWins = max(0, gi("arena", 0));
     q.hp = gi("hp", 1); q.mp = gi("mp", 0);
 
@@ -2533,6 +2760,10 @@ bool loadGame(Player& p, int slot) {
         size_t i = 0;
         parseList("beast", [&](const string& t) { if (i < q.beast.size()) q.beast[i++] = max(0, toIntSafe(t, 0)); });
     }
+    parseList("market", [&](const string& t) {
+        int id = mapId(toIntSafe(t, 0));
+        if (q.market.size() < 3) q.market.push_back(id > 0 && id < (int)ITEMS.size() ? id : 0);
+    });
     q.clampVitals();
     if (q.hp <= 0) q.hp = 1;
     p = q;
@@ -2578,26 +2809,35 @@ void saveMenu(const Player& p) {
 //  Создание персонажа, справка, главный цикл
 // ============================================================================
 void showHelp() {
+    struct H { string t, d; };
+    static const vector<H> items = {
+        {"Бой", "атака, навыки (тратят ману), предметы, бегство. Боссы предупреждают о мощной атаке за ход до неё — "
+                "используйте уклонение или лечитесь. Элитные враги (★) опаснее, но дают больше добычи."},
+        {"Стихии", "у врагов есть слабость (x1.5) и сопротивление (x0.6). Огонь, лёд, яд, свет и молния есть у навыков, "
+                   "бомб и редкого оружия. Огонь поджигает цель."},
+        {"Приём", "шкала заряжается от ударов, полученного урона и уклонений; при 100% — особый приём класса."},
+        {"Время и погода", "ночью враги сильнее, но опыта больше. Погода влияет на бегство, уклонение и силу магии."},
+        {"Ресурсы", "«Собирать ресурсы» в дикой местности даёт травы, руду и кристаллы для кузницы и алхимика."},
+        {"Редкая экипировка", "редкая, эпическая и легендарная — со случайными свойствами (крит, вампиризм, "
+                              "уклонение, стихия). Выпадает из элиты, боссов, сундуков и Бездны."},
+        {"Очки и специализация", "за каждый уровень — 3 свободных очка. На 5 уровне выберите ветку класса "
+                                 "(меню «Персонаж»)."},
+        {"Репутация", "растёт за квесты и добрые дела, даёт скидки в лавке."},
+        {"Арена", "3 раунда; банк можно забрать между ними, но смерть сжигает его."},
+        {"Бездна", "подземелье в руинах: 4 комнаты и страж на этаж, глубже — лучше добыча."},
+        {"Порт Штормград", "дорога с тракта. Рынок редкого, рыбалка, кухня и задания порта."},
+        {"Сохранение", "3 слота и автосохранение при ночлеге в таверне."},
+    };
+    vector<string> v;
+    for (auto& h : items) {
+        auto lines = wrapText(h.t + ": " + h.d, W - 4);
+        for (size_t i = 0; i < lines.size(); i++) {
+            if (i == 0) v.push_back(bold(h.t + ":") + lines[0].substr(h.t.size() + 1));
+            else v.push_back("  " + gray(lines[i]));
+        }
+    }
     cout << "\n";
-    panel("Справка", {
-        bold("Бой: ") + "атака, навыки (тратят ману), предметы, бегство.",
-        gray("  Боссы предупреждают о мощной атаке за ход до неё — используйте уклонение"),
-        gray("  или лечитесь. Элитные враги (★) опаснее, но дают больше добычи."),
-        bold("Время и погода: ") + "ночью враги сильнее, но опыта больше. Погода",
-        gray("  влияет на бегство, уклонение и силу магии."),
-        bold("Ресурсы: ") + "«Собирать ресурсы» в дикой местности даёт травы, руду и",
-        gray("  кристаллы для кузницы и алхимика."),
-        bold("Репутация: ") + "растёт за квесты и добрые дела, даёт скидки в лавке.",
-        bold("Очки: ") + "за каждый уровень — 3 свободных очка (Персонаж → распределить).",
-        bold("Арена: ") + "3 раунда; можно забрать банк между ними, но смерть сжигает его.",
-        bold("Стихии: ") + "у врагов есть слабость (x1.5) и сопротивление (x0.6). Огонь,",
-        gray("  лёд, яд, свет, молния — у навыков, бомб и редкого оружия. Огонь поджигает."),
-        bold("Приём: ") + "шкала заряжается от ударов и урона; при 100% — особый приём класса.",
-        bold("Редкая экипировка: ") + "редкая, эпическая, легендарная — со случайными свойствами",
-        gray("  (крит, вампиризм, уклонение, стихия). Выпадает из элиты, боссов и сундуков."),
-        bold("Бездна: ") + "подземелье в руинах: 4 комнаты и страж на этаж, глубже — лучше добыча.",
-        bold("Сохранение: ") + "3 слота и автосохранение при ночлеге в таверне.",
-    }, Col::CYAN);
+    panel("Справка", v, Col::CYAN);
 }
 
 void newCharacter(Player& p) {
@@ -2648,11 +2888,18 @@ void gameLoop(Player& p) {
         p.ensureBeast();
         ensureBounty(p);
         checkAch(p);
+        if (p.level >= 5 && p.spec == 0 && !p.specAsked) chooseSpec(p);
         drawHud(p);
         const Loc& L = LOCS[p.loc];
 
         vector<pair<string, function<void()>>> menu;
-        if (L.town) {
+        if (p.loc == L_PORT) {
+            menu.push_back({"Рынок", [&] { marketMenu(p); }});
+            menu.push_back({"Причал: рыбалка", [&] { fishingMenu(p); }});
+            menu.push_back({"Кухня", [&] { craftMenu(p, "Кухня порта", COOK, true); }});
+            menu.push_back({"Таверна", [&] { tavernMenu(p); }});
+            menu.push_back({"Доска заданий", [&] { questBoard(p); }});
+        } else if (L.town) {
             menu.push_back({"Лавка торговца", [&] { shopMenu(p); }});
             menu.push_back({"Кузница", [&] { smithMenu(p); }});
             menu.push_back({"Алхимик", [&] { craftMenu(p, "Алхимическая лавка", ALCH, true); }});
