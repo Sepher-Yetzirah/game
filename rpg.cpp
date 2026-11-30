@@ -1,8 +1,12 @@
 // ============================================================================
 //  ХРОНИКИ ИГНАТОРА II — большая текстовая RPG на C++17
 //
-//  Сборка:  g++ -std=c++17 -O2 -o rpg rpg.cpp
-//  Запуск:  ./rpg            (флаг --nocolor отключает цвета, --color форсирует)
+//  Сборка:  g++ -std=c++17 -O2 -o rpg rpg.cpp      (файл sprites.h — рядом)
+//  Запуск:  ./rpg
+//    --nocolor   без цвета (спрайты рисуются оттенками блоков)
+//    --256       принудительно 256 цветов (по умолчанию, если терминал не
+//                сообщает про true-color через COLORTERM)
+//    --truecolor принудительно 24-битный цвет
 //
 //  Возможности:
 //   * 3 класса с пассивными способностями, навыки до 10 уровня, свободные очки
@@ -28,6 +32,11 @@
 //   * Специализации классов (2 ветки на класс) с пассивками и уникальными навыками
 //   * Порт Штормград: рынок редкой экипировки (обновляется ежедневно), рыбалка
 //     с мини-игрой и золотой рыбкой, кухня, собственные задания
+//   * Пиксель-арт из полублоков «▀» (спрайты — в sprites.h): 13 монстров и
+//     боссов, 13 NPC с портретами и репликами, спутники, портреты классов;
+//     спрайт врага окрашивается эффектами (удар, лёд, огонь, яд)
+//   * Динамические пейзажи локаций: время суток, звёзды, солнце и луна,
+//     дождь, туман, гроза с молниями; титульный экран с драконом
 // ============================================================================
 #include <iostream>
 #include <vector>
@@ -41,6 +50,8 @@
 #include <ctime>
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
+#include "sprites.h"  // пиксель-арт: монстры, NPC, портреты
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -238,6 +249,127 @@ void waitEnter() {
 }
 
 // ============================================================================
+//  ГРАФИКА: пиксель-арт через полублоки, цветовые режимы
+//  Один символ «▀» несёт два пикселя: цвет текста — верхний, цвет фона — нижний.
+// ============================================================================
+int colorDepth = 2;  // 0 — без цвета, 1 — 256 цветов, 2 — true-color
+struct RGB { int r, g, b; };
+const RGB NOPIX = {-1, -1, -1};  // прозрачный пиксель
+
+int idx256(RGB c) {
+    int mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+    if (mx - mn < 12) {
+        int g = (c.r + c.g + c.b) / 3;
+        if (g < 8) return 16;
+        if (g > 248) return 231;
+        return 232 + (g - 8) * 24 / 248;
+    }
+    auto q = [](int v) { return v < 48 ? 0 : v < 115 ? 1 : (v - 35) / 40; };
+    return 16 + 36 * q(c.r) + 6 * q(c.g) + q(c.b);
+}
+string fgc(RGB c) {
+    if (colorDepth == 2) return "\033[38;2;" + to_string(c.r) + ";" + to_string(c.g) + ";" + to_string(c.b) + "m";
+    return "\033[38;5;" + to_string(idx256(c)) + "m";
+}
+string bgc(RGB c) {
+    if (colorDepth == 2) return "\033[48;2;" + to_string(c.r) + ";" + to_string(c.g) + ";" + to_string(c.b) + "m";
+    return "\033[48;5;" + to_string(idx256(c)) + "m";
+}
+RGB mixc(RGB a, RGB b, double t) {
+    t = max(0.0, min(1.0, t));
+    return {(int)(a.r + (b.r - a.r) * t), (int)(a.g + (b.g - a.g) * t), (int)(a.b + (b.b - a.b) * t)};
+}
+RGB scalec(RGB c, double f) {
+    return {min(255, max(0, (int)(c.r * f))), min(255, max(0, (int)(c.g * f))), min(255, max(0, (int)(c.b * f)))};
+}
+int lumi(RGB c) { return (c.r * 30 + c.g * 59 + c.b * 11) / 100; }
+
+// Рисует растр (по два пикселя на клетку) в строки терминала; прозрачные пиксели — NOPIX.
+vector<string> renderBitmap(const vector<vector<RGB>>& bm) {
+    vector<string> out;
+    int H = (int)bm.size(), Wd = H ? (int)bm[0].size() : 0;
+    for (int y = 0; y < H; y += 2) {
+        string row, pf, pb;  // pf/pb — текущие цвет текста и фона (чтобы не повторять коды)
+        for (int x = 0; x < Wd; x++) {
+            RGB t = bm[y][x], b = y + 1 < H ? bm[y + 1][x] : NOPIX;
+            bool ht = t.r >= 0, hb = b.r >= 0;
+            if (colorDepth == 0) {  // запасной режим: оттенки блоками
+                if (!ht && !hb) row += ' ';
+                else if (ht && !hb) row += "▀";
+                else if (!ht && hb) row += "▄";
+                else { int l = (lumi(t) + lumi(b)) / 2; row += l >= 170 ? "█" : l >= 110 ? "▓" : l >= 60 ? "▒" : "░"; }
+                continue;
+            }
+            if (!ht && !hb) {
+                if (!pb.empty()) { row += "\033[49m"; pb.clear(); }
+                row += ' ';
+                continue;
+            }
+            string fg, bg, ch;
+            if (ht && hb) { fg = fgc(t); bg = bgc(b); ch = "▀"; }
+            else if (ht) { fg = fgc(t); ch = "▀"; }
+            else { fg = fgc(b); ch = "▄"; }
+            if (bg.empty() && !pb.empty()) { row += "\033[49m"; pb.clear(); }
+            if (!bg.empty() && bg != pb) { row += bg; pb = bg; }
+            if (fg != pf) { row += fg; pf = fg; }
+            row += ch;
+        }
+        if (colorDepth) row += "\033[0m";
+        out.push_back(row);
+    }
+    return out;
+}
+
+RGB sprColor(char ch) { const auto& a = spr::PAL.at(ch); return {a[0], a[1], a[2]}; }
+// Оттенки для эффектов: 1 удар (красный), 2 лёд, 3 огонь, 4 яд.
+RGB tintTarget(int mode) {
+    switch (mode) {
+        case 1: return {255, 50, 50};
+        case 2: return {130, 210, 255};
+        case 3: return {255, 150, 30};
+        case 4: return {90, 230, 100};
+        default: return {0, 0, 0};
+    }
+}
+vector<string> renderSprite(const vector<string>& s, int tintMode = 0) {
+    vector<vector<RGB>> bm;
+    for (auto& r : s) {
+        vector<RGB> row;
+        for (char ch : r) {
+            if (ch == '.') row.push_back(NOPIX);
+            else {
+                RGB c = sprColor(ch);
+                row.push_back(tintMode ? mixc(c, tintTarget(tintMode), 0.5) : c);
+            }
+        }
+        bm.push_back(row);
+    }
+    return renderBitmap(bm);
+}
+// Блоки строк «картинка + текст» рядом.
+vector<string> sideBySide(const vector<string>& left, int leftW, const vector<string>& right, int gap = 2) {
+    vector<string> out;
+    size_t n = max(left.size(), right.size());
+    for (size_t i = 0; i < n; i++)
+        out.push_back(padR(i < left.size() ? left[i] : "", leftW) + string(gap, ' ') + (i < right.size() ? right[i] : ""));
+    return out;
+}
+// Текст с плавным градиентом цвета (при отсутствии цвета — как есть).
+string gradientText(const string& s, RGB a, RGB b) {
+    if (colorDepth == 0) return s;
+    int n = vlen(s), i = 0;
+    string out;
+    for (size_t k = 0; k < s.size();) {
+        size_t len = 1;
+        unsigned char c = (unsigned char)s[k];
+        if (c >= 0xF0) len = 4; else if (c >= 0xE0) len = 3; else if (c >= 0xC0) len = 2;
+        out += fgc(mixc(a, b, n > 1 ? (double)i / (n - 1) : 0.0)) + s.substr(k, len);
+        k += len; i++;
+    }
+    return out + "\033[0m";
+}
+
+// ============================================================================
 //  ДАННЫЕ: предметы
 // ============================================================================
 enum Elem { EL_PHYS, EL_FIRE, EL_ICE, EL_POISON, EL_HOLY, EL_SHOCK };
@@ -356,7 +488,7 @@ string statsStr(const Item& it) {
         if (it.hp) v.push_back("+" + to_string(it.hp) + " HP");
         if (it.mp) v.push_back("+" + to_string(it.mp) + " MP");
     } else if (it.type == BOMB) v.push_back("урон ~" + to_string(it.hp) + ", " + elemStr(it.elem));
-    else if (it.type == CURE) v.push_back("снимает яд и горение");
+    else if (it.type == CURE) v.push_back("яд и горение");
     else if (it.type == WEAPON || it.type == ARMOR || it.type == ACCESSORY) {
         if (it.atk) v.push_back("атк +" + to_string(it.atk));
         if (it.def) v.push_back("защ +" + to_string(it.def));
@@ -646,6 +778,69 @@ vector<Comp> COMPS = {
     {"Рыцарь Бранн", "Принимает 30% ударов на свой щит.", 250, 2},
 };
 
+// ---------- спрайты врагов, NPC, спутников, классов ----------
+const vector<string>* enemySprite(int ei) {
+    static const vector<const vector<string>*> t = {
+        &spr::RAT, &spr::WOLF, &spr::GOBLIN, &spr::BANDIT, &spr::SPIDER, &spr::SKELETON, &spr::TROLL,
+        &spr::DARKMAGE, &spr::OGRE, &spr::GOLEM, &spr::DRAGON, &spr::TROLLKING, &spr::MIMIC};
+    return ei >= 0 && ei < (int)t.size() ? t[ei] : nullptr;
+}
+const vector<string>* compSprite(int kind) {
+    static const vector<const vector<string>*> t = {&spr::IRA, &spr::THOMAS, &spr::BRANN};
+    return t[max(0, min(2, kind))];
+}
+const vector<string>* classSprite(int cls) {
+    static const vector<const vector<string>*> t = {&spr::WARRIOR, &spr::MAGE, &spr::ROGUE};
+    return t[max(0, min(2, cls))];
+}
+
+enum Npc { N_ELDER, N_MERCHANT, N_SMITH, N_ALCHEMIST, N_PRIESTESS, N_INNKEEPER, N_ARENA, N_FISHER,
+           N_HERMIT, N_DARKMERCHANT, N_COOK, N_CAPTAIN, N_PORTVENDOR };
+struct NpcInfo {
+    string name, role;
+    const vector<string>* sprite;
+    vector<string> lines;
+    const char* color;
+};
+vector<NpcInfo> NPCS = {
+    {"Староста Борис", "староста деревни", &spr::ELDER,
+     {"Деревне нужны герои. Загляни на доску заданий.", "Дракон Игнатор всё ближе... Будь осторожен, путник.",
+      "Говорят, под руинами спрятана Бездна с сокровищами."}, Col::YELLOW},
+    {"Торговец Лавр", "лавка торговца", &spr::MERCHANT,
+     {"Лучшие цены во всей округе!", "Зелья, клинки, броня — всё есть. Что желаете?", "Постоянным покупателям — скидки!"}, Col::YELLOW},
+    {"Кузнец Горан", "кузнец", &spr::SMITH,
+     {"Принёс руду? Выкуем что-нибудь стоящее.", "Хороший клинок — половина победы.", "Заточка — дело тонкое. Иногда срывается."}, Col::ORANGE},
+    {"Алхимик Мирра", "алхимик", &spr::ALCHEMIST,
+     {"Травы, цветы, кристаллы — и получится чудо.", "Осторожно, склянки хрупкие!", "Иногда зелье выходит вдвое лучше. Повезёт — так повезёт."}, Col::MAGENTA},
+    {"Жрица Лиара", "жрица храма", &spr::PRIESTESS,
+     {"Свет Рассвета с тобой, путник.", "Пусть боги хранят тебя в пути.", "Раны затянутся, а дух окрепнет."}, Col::MAGENTA},
+    {"Трактирщик Бруно", "хозяин таверны", &spr::INNKEEPER,
+     {"Эль, ночлег и свежие слухи! Что тебе?", "Присаживайся, места хватит всем.", "Ночью лучше спать под крышей, друг."}, Col::YELLOW},
+    {"Мастер Вульф", "мастер арены", &spr::ARENA,
+     {"Покажи, на что способен! Три раунда ждут.", "Слава и золото — для сильнейших.", "Банк растёт с каждой победой. Рискнёшь?"}, Col::RED},
+    {"Старый Тимо", "рыбак", &spr::FISHER,
+     {"Не торопись, сынок: рыба любит терпеливых.", "Если поплавок дрожит — жди. Если тонет — подсекай!"}, Col::BLUE},
+    {"Отшельник", "странник", &spr::HERMIT, {"Ответь мне, путник, и получишь награду."}, Col::GRAY},
+    {"Тёмный торговец", "торговец из глубины", &spr::DARKMERCHANT,
+     {"Ш-ш-ш... Редкие вещи для тех, кто спустился так глубоко.", "Золото любит тишину и глубину."}, Col::MAGENTA},
+    {"Повар Жан", "повар порта", &spr::COOK,
+     {"Свежая рыба — основа хорошего обеда!", "Дай мне щуку и травы — и ты забудешь про усталость."}, Col::GREEN},
+    {"Капитан Рэй", "капитан порта", &spr::CAPTAIN,
+     {"Порт полон работы для храбрых.", "Контрабандисты на тракте не дают мне покоя."}, Col::BLUE},
+    {"Торговка Зара", "торговка с рынка", &spr::PORTVENDOR,
+     {"Редкие товары со всего света! Только сегодня.", "Смотри, какой клинок! Мне такой самой жалко продавать.", "Для тебя — лучшие вещи по честной цене."}, Col::ORANGE},
+};
+
+// Портрет собеседника рядом с репликой.
+void showNpc(int id, const string& text = "") {
+    const NpcInfo& n = NPCS[id];
+    string line = text.empty() ? pickOne(n.lines) : text;
+    vector<string> right = {paint(n.name, string(Col::BOLD) + n.color), gray(n.role), ""};
+    for (auto& l : wrapText("«" + line + "»", W - 2 - 20 - 2)) right.push_back(l);
+    cout << "\n";
+    panel("", sideBySide(renderSprite(*n.sprite), 20, right), n.color);
+}
+
 enum { A_FIRST, A_HUNTER, A_VET, A_MASTER, A_DRAGON, A_KING, A_RICH, A_ELITE, A_ARENA,
        A_SMITH, A_ALCH, A_FRIEND, A_GAMBLER, A_COLLECTOR, A_LEGEND, A_DEPTH, A_DEEP, A_FISHER, A_COUNT };
 struct Ach { string name, desc; };
@@ -809,9 +1004,238 @@ void checkAch(Player& p) {
 // ============================================================================
 //  Экран игрока: HUD, лист персонажа
 // ============================================================================
+// ============================================================================
+//  ПЕЙЗАЖИ: 64x12 пикселей, зависят от локации, времени суток и погоды
+// ============================================================================
+struct Bmp {
+    int w, h;
+    vector<RGB> px;
+    Bmp(int w_, int h_) : w(w_), h(h_), px((size_t)w_ * h_, RGB{0, 0, 0}) {}
+    void set(int x, int y, RGB c) { if (x >= 0 && x < w && y >= 0 && y < h) px[(size_t)y * w + x] = c; }
+    RGB get(int x, int y) const { return px[(size_t)y * w + x]; }
+};
+unsigned hash2(unsigned a, unsigned b) {
+    unsigned h = a * 374761393u + b * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+struct Sky { RGB top, bot; double light, stars; };
+Sky mixSky(const Sky& a, const Sky& b, double t) {
+    return {mixc(a.top, b.top, t), mixc(a.bot, b.bot, t), a.light + (b.light - a.light) * t, a.stars + (b.stars - a.stars) * t};
+}
+Sky skyAt(double hour) {
+    static const Sky night{{8, 10, 30}, {28, 34, 76}, 0.42, 1.0}, dawn{{70, 80, 140}, {250, 170, 120}, 0.78, 0.3},
+        day{{70, 140, 230}, {175, 218, 250}, 1.0, 0.0}, dusk{{60, 50, 120}, {250, 120, 80}, 0.72, 0.25};
+    struct K { double h; const Sky* s; };
+    static const K ks[] = {{0, &night}, {5, &night}, {6.5, &dawn}, {9, &day}, {17, &day}, {19, &dusk}, {21, &night}, {24, &night}};
+    for (int i = 0; i < 7; i++)
+        if (hour >= ks[i].h && hour <= ks[i + 1].h)
+            return mixSky(*ks[i].s, *ks[i + 1].s, (hour - ks[i].h) / (ks[i + 1].h - ks[i].h));
+    return night;
+}
+RGB litc(RGB c, double light) { return mixc(scalec(c, light), RGB{18, 26, 60}, (1.0 - light) * 0.25); }
+
+vector<string> renderScene(const Player& p, int sc) {
+    if (colorDepth == 0) return {};
+    const int SW = 64, SH = 12;
+    Bmp b(SW, SH);
+    bool indoor = sc == L_CAVE || sc == L_DUNGEON || sc == 9;
+    double hour = p.hour() + 0.5;
+    Sky sky = skyAt(hour);
+    double light = indoor ? 1.0 : sky.light;
+    unsigned seed = (unsigned)sc * 7919u + 13u;
+    int tk = p.tick;
+    auto Lc = [&](RGB c) { return indoor ? c : litc(c, light); };
+    auto rectf = [&](int x0, int y0, int x1, int y1, RGB c) {
+        for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) b.set(x, y, c);
+    };
+    auto tri = [&](int cx, int baseY, int h, int hw, RGB c) {
+        for (int dy = 0; dy < h; dy++) {
+            int half = hw * (dy + 1) / h;
+            for (int x = cx - half; x <= cx + half; x++) b.set(x, baseY - (h - 1) + dy, c);
+        }
+    };
+    // ---- небо ----
+    if (!indoor && sc != L_LAIR) {
+        for (int y = 0; y < SH; y++) {
+            RGB c = mixc(sky.top, sky.bot, y / (SH - 1.0));
+            for (int x = 0; x < SW; x++) b.set(x, y, c);
+        }
+        if (sky.stars > 0.05)
+            for (int i = 0; i < 30; i++)
+                if ((hash2(i, seed + 9) % 100) < sky.stars * 100)
+                    b.set(hash2(i, seed) % SW, hash2(i, seed + 5) % 6, RGB{235, 235, 255});
+        if (hour >= 6.5 && hour <= 19.5) {
+            double t = (hour - 6.5) / 13.0;
+            int sx = 5 + (int)(t * 54), sy = 8 - (int)(sin(t * 3.14159) * 7);
+            RGB sc2 = sky.light < 0.9 ? RGB{255, 170, 90} : RGB{255, 238, 150};
+            for (int dy = 0; dy < 3; dy++) for (int dx = 0; dx < 3; dx++) b.set(sx + dx, sy + dy, sc2);
+        } else {
+            double hh = hour >= 19.5 ? hour : hour + 24;
+            double t = (hh - 19.5) / 11.0;
+            int mx = 5 + (int)(t * 54), my = 8 - (int)(sin(t * 3.14159) * 7);
+            for (int dy = 0; dy < 3; dy++) for (int dx = 0; dx < 3; dx++) b.set(mx + dx, my + dy, RGB{232, 232, 214});
+            b.set(mx + 1, my + 1, RGB{200, 200, 186});
+        }
+    }
+    // ---- локации ----
+    switch (sc) {
+        case L_VILLAGE: {
+            for (int x = 0; x < SW; x++) {
+                int y = 8 + (int)lround(1.4 * sin(x * 0.19 + 1.0));
+                for (int yy = y; yy < SH; yy++) b.set(x, yy, Lc({84, 150, 92}));
+            }
+            int hx[3] = {7, 24, 44};
+            for (int i = 0; i < 3; i++) {
+                int x0 = hx[i];
+                rectf(x0, 6, x0 + 6, 9, Lc({205, 170, 125}));
+                tri(x0 + 3, 5, 3, 4, Lc({160, 64, 52}));
+                RGB win = light < 0.6 ? RGB{255, 214, 90} : Lc({90, 120, 170});
+                b.set(x0 + 1, 7, win); b.set(x0 + 5, 7, win);
+                rectf(x0 + 3, 8, x0 + 3, 9, Lc({90, 56, 36}));
+                if (i != 1) { b.set(x0 + 5, 3, Lc({210, 210, 215})); b.set(x0 + 6, 2, Lc({190, 190, 200})); }
+            }
+            rectf(0, 10, SW - 1, SH - 1, Lc({70, 140, 80}));
+            for (int y = 10; y < SH; y++) for (int x = 30 - (y - 9); x <= 34 + (y - 9); x++) b.set(x, y, Lc({206, 176, 126}));
+            break;
+        }
+        case L_FOREST: {
+            rectf(0, 8, SW - 1, SH - 1, Lc({24, 74, 48}));
+            for (int x = -2; x < SW + 3; x += 4) tri(x + (int)(hash2(x + 50, seed) % 2), 9, 5 + (int)(hash2(x + 100, seed) % 3), 3, Lc({28, 92, 62}));
+            rectf(0, 10, SW - 1, SH - 1, Lc({18, 62, 40}));
+            for (int x = 1; x < SW + 3; x += 7) {
+                tri(x, 11, 7 + (int)(hash2(x + 200, seed) % 3), 4, Lc({14, 58, 40}));
+            }
+            if (light < 0.6) for (int i = 0; i < 9; i++) b.set(hash2(i, seed + 3 + tk / 3) % SW, 5 + hash2(i, seed + 4) % 6, RGB{250, 240, 120});
+            break;
+        }
+        case L_ROAD: {
+            for (int x = 0; x < SW; x++) {
+                int y1 = 6 + (int)lround(1.3 * sin(x * 0.13 + 2.0)), y2 = 8 + (int)lround(1.5 * sin(x * 0.21));
+                for (int yy = y1; yy < SH; yy++) b.set(x, yy, Lc({96, 150, 100}));
+                for (int yy = y2; yy < SH; yy++) b.set(x, yy, Lc({72, 130, 78}));
+            }
+            for (int y = 7; y < SH; y++) {
+                int half = (y - 6) * 2, cx = 31 + (int)lround(3 * sin(y * 0.8));
+                for (int x = cx - half; x <= cx + half; x++) b.set(x, y, Lc({196, 168, 118}));
+            }
+            rectf(9, 7, 9, 10, Lc({90, 56, 36})); rectf(7, 6, 12, 7, Lc({200, 160, 100}));
+            rectf(50, 4, 52, 8, Lc({110, 100, 110})); b.set(50, 3, Lc({110, 100, 110})); b.set(52, 3, Lc({110, 100, 110}));
+            break;
+        }
+        case L_CAVE: {
+            for (int y = 0; y < SH; y++) for (int x = 0; x < SW; x++) b.set(x, y, mixc({18, 18, 26}, {38, 32, 48}, y / 11.0));
+            for (int x = 0; x < SW; x += 5) tri(x + 2, 1 + (int)(hash2(x, seed) % 4), 2 + (int)(hash2(x, seed + 1) % 4), 1, RGB{70, 66, 84});
+            for (int x = 2; x < SW; x += 6) { int h = 2 + (int)(hash2(x, seed + 2) % 3); tri(x, 11, h, 1, RGB{54, 50, 66}); }
+            for (int i = 0; i < 5; i++) { int x = 4 + (int)(hash2(i, seed + 6) % 56); b.set(x, 10, RGB{60, 225, 205}); b.set(x, 11, RGB{40, 120, 120}); b.set(x + 1, 10, RGB{40, 170, 160}); }
+            for (int i = 0; i < 6; i++) { b.set(i, i / 2, RGB{176, 176, 192}); b.set(SW - 1 - i, i / 2, RGB{176, 176, 192}); }
+            if (hash2(tk / 4, seed) % 2) { b.set(40, 6, RGB{220, 40, 40}); b.set(42, 6, RGB{220, 40, 40}); }
+            break;
+        }
+        case L_RUINS: {
+            rectf(0, 10, SW - 1, SH - 1, Lc({70, 96, 72}));
+            int cxs[4] = {12, 20, 38, 50};
+            for (int i = 0; i < 4; i++) {
+                int top = 4 + (int)(hash2(i, seed) % 3);
+                rectf(cxs[i], top, cxs[i] + 1, 10, Lc({150, 150, 162}));
+                b.set(cxs[i] + (int)(hash2(i, seed + 3) % 2), top, Lc({100, 100, 112}));
+                b.set(cxs[i], top + 3, Lc({70, 150, 80})); b.set(cxs[i] + 1, top + 5, Lc({70, 150, 80}));
+            }
+            for (int x = 13; x <= 19; x++) b.set(x, 4 + (int)lround(1.0 - 1.0 * (1.0 - fabs(x - 16.0) / 3.5)) , Lc({150, 150, 162}));
+            rectf(26, 8, 30, 10, Lc({120, 120, 132})); rectf(44, 9, 46, 10, Lc({120, 120, 132}));
+            break;
+        }
+        case L_DUNGEON: {
+            for (int y = 0; y < SH; y++)
+                for (int x = 0; x < SW; x++) {
+                    bool mortar = (y % 3 == 2) || ((x + (y / 3 % 2) * 3) % 6 == 5);
+                    int v = (int)(hash2(x / 6 + y / 3 * 11, seed) % 10);
+                    b.set(x, y, mortar ? RGB{34, 32, 42} : RGB{58 + v, 56 + v, 68 + v});
+                }
+            rectf(0, 11, SW - 1, 11, RGB{26, 24, 32});
+            int tx[2] = {14, 49};
+            for (int i = 0; i < 2; i++) {
+                for (int y = 0; y < SH; y++) for (int x = tx[i] - 6; x <= tx[i] + 6; x++) {
+                    double d = sqrt((x - tx[i]) * (x - tx[i]) + (y - 3) * (y - 3) * 1.5);
+                    if (d < 7) b.set(x, y, mixc(b.get(x < 0 ? 0 : (x >= SW ? SW - 1 : x), y), RGB{255, 160, 60}, (1 - d / 7) * 0.35));
+                }
+                rectf(tx[i], 5, tx[i], 7, RGB{86, 64, 44});
+                int fl = (int)(hash2(tk + i, seed) % 3);
+                b.set(tx[i], 4, RGB{255, 210, 90}); b.set(tx[i], 3, fl ? RGB{255, 130, 40} : RGB{255, 200, 80}); if (fl == 2) b.set(tx[i], 2, RGB{255, 110, 30});
+            }
+            break;
+        }
+        case L_MOUNTAINS: {
+            for (int x = 0; x < SW; x++) {
+                double f = 3.0 + fabs(((x + 5) % 18) - 9) * 0.65;
+                for (int y = (int)f; y < SH; y++) b.set(x, y, y < f + 1.5 && f < 5.2 ? RGB{240, 244, 250} : Lc({112, 122, 152}));
+                double n = 6.0 + fabs(((x + 9) % 22) - 11) * 0.5;
+                for (int y = (int)n; y < SH; y++) b.set(x, y, y < n + 1 && n < 7.0 ? Lc({220, 226, 236}) : Lc({70, 76, 96}));
+            }
+            rectf(0, 10, SW - 1, SH - 1, Lc({46, 48, 58}));
+            for (int i = 0; i < 2; i++) { int cx = (10 + i * 34 + tk / 6) % 70 - 3; for (int dx = -3; dx <= 3; dx++) b.set(cx + dx, 2 + i, Lc({236, 240, 248})); }
+            break;
+        }
+        case L_LAIR: {
+            for (int y = 0; y < SH; y++) { RGB c = mixc({50, 8, 20}, {230, 90, 30}, y / 11.0); for (int x = 0; x < SW; x++) b.set(x, y, c); }
+            tri(40, 10, 8, 13, RGB{38, 22, 28});
+            b.set(40, 3, RGB{255, 190, 60}); b.set(39, 3, RGB{255, 140, 40}); b.set(41, 3, RGB{255, 140, 40});
+            for (int y = 4; y < 10; y++) b.set(40 + (int)(hash2(y, seed) % 3) - 1, y, RGB{255, 110, 30});
+            rectf(0, 10, SW - 1, SH - 1, RGB{30, 20, 24});
+            for (int i = 0; i < 14; i++) b.set(hash2(i, seed + tk / 2) % SW, 10 + hash2(i, seed + 8) % 2, RGB{255, 100, 20});
+            for (int i = 0; i < 8; i++) b.set(hash2(i, seed + 20 + tk) % SW, hash2(i, seed + 21 + tk) % 9, RGB{255, 210, 90});
+            for (int x = 8; x <= 14; x++) b.set(x, 3 - (x == 11), RGB{22, 10, 16});
+            b.set(9, 2, RGB{22, 10, 16}); b.set(13, 2, RGB{22, 10, 16}); b.set(8, 4, RGB{22, 10, 16}); b.set(14, 4, RGB{22, 10, 16});
+            break;
+        }
+        case L_PORT: {
+            rectf(0, 7, SW - 1, SH - 1, Lc({40, 100, 170}));
+            for (int y = 7; y < SH; y++) for (int x = 0; x < SW; x++) if ((x + y * 3 + tk / 2) % 7 == 0) b.set(x, y, Lc({120, 176, 232}));
+            rectf(34, 8, 46, 9, Lc({92, 58, 38})); b.set(33, 8, Lc({92, 58, 38})); b.set(47, 8, Lc({92, 58, 38}));
+            rectf(40, 2, 40, 8, Lc({70, 50, 40}));
+            for (int y = 3; y <= 7; y++) for (int x = 41; x <= 41 + (y - 3); x++) b.set(x, y, Lc({236, 236, 226}));
+            for (int y = 3; y <= 8; y++) b.set(56, y, Lc({220, 220, 215}));
+            for (int y = 3; y <= 8; y += 2) { b.set(55, y, Lc({210, 60, 50})); b.set(57, y, Lc({210, 60, 50})); }
+            b.set(56, 2, light < 0.6 ? RGB{255, 235, 130} : Lc({200, 200, 120}));
+            rectf(0, 9, 22, 9, Lc({110, 78, 52}));
+            for (int x : {4, 10, 16}) rectf(x, 10, x, 11, Lc({70, 48, 34}));
+            if (light > 0.6) { b.set(20, 3, RGB{250, 250, 250}); b.set(21, 4, RGB{250, 250, 250}); b.set(22, 3, RGB{250, 250, 250}); }
+            break;
+        }
+        case 9: {  // Бездна
+            for (int y = 0; y < SH; y++) { RGB c = mixc({12, 6, 24}, {44, 18, 66}, y / 11.0); for (int x = 0; x < SW; x++) b.set(x, y, c); }
+            for (int i = 0; i < 2; i++) { int x0 = 10 + i * 30; for (int y = 0; y < SH; y++) for (int x = x0; x < x0 + 3; x++) b.set(x, y, mixc(b.get(x, y), RGB{140, 110, 220}, 0.18)); }
+            for (int i = 0; i < 12; i++) b.set(hash2(i, seed + tk / 3) % SW, hash2(i, seed + 7) % SH, i % 2 ? RGB{150, 90, 255} : RGB{80, 220, 255});
+            for (int i = 0; i < 13; i++) { rectf(i * 2 + 26, 6 + i / 2 - 1, i * 2 + 27, 11, RGB{52, 34, 80}); rectf(i * 2 + 26, 6 + i / 2 - 1, i * 2 + 27, 6 + i / 2 - 1, RGB{96, 68, 140}); }
+            break;
+        }
+        default: break;
+    }
+    // ---- погода ----
+    if (!indoor && sc != L_LAIR) {
+        if (p.weather == WX_FOG)
+            for (int y = 0; y < SH; y++) for (int x = 0; x < SW; x++) b.set(x, y, mixc(b.get(x, y), RGB{205, 210, 220}, y >= 6 ? 0.40 : 0.26));
+        if (p.weather == WX_STORM)
+            for (int y = 0; y < SH; y++) for (int x = 0; x < SW; x++) b.set(x, y, scalec(b.get(x, y), 0.74));
+        if (p.weather == WX_RAIN || p.weather == WX_STORM) {
+            unsigned dens = p.weather == WX_STORM ? 9 : 6;
+            for (int y = 0; y < SH; y++) for (int x = 0; x < SW; x++)
+                if (hash2(x + y * 131, tk + 1) % 100 < dens) { b.set(x, y, mixc(b.get(x, y), RGB{175, 195, 235}, 0.55)); b.set(x + 1, y + 1, mixc(b.get(x + 1 < SW ? x + 1 : x, y + 1 < SH ? y + 1 : y), RGB{175, 195, 235}, 0.25)); }
+        }
+        if (p.weather == WX_STORM && hash2(tk, 77) % 3 == 0) {
+            int x0 = 12 + (int)(hash2(tk, 78) % 40);
+            for (int y = 0; y < 9; y++) { b.set(x0, y, RGB{255, 255, 225}); x0 += (int)(hash2(tk + y, 79) % 3) - 1; }
+            for (int y = 0; y < SH; y++) for (int x = 0; x < SW; x++) b.set(x, y, mixc(b.get(x, y), RGB{255, 255, 255}, 0.16));
+        }
+    }
+    vector<vector<RGB>> bm(SH, vector<RGB>(SW));
+    for (int y = 0; y < SH; y++) for (int x = 0; x < SW; x++) bm[y][x] = b.get(x, y);
+    return renderBitmap(bm);
+}
+
 void drawHud(const Player& p) {
     const Loc& L = LOCS[p.loc];
-    vector<string> v;
+    vector<string> v = renderScene(p, p.loc);
     v.push_back(lr(bold(p.name) + gray("  " + className(p) + ", ур. " + to_string(p.level)),
                    yellow("● " + to_string(p.gold) + " зол.")));
     v.push_back(lr(timeStr(p), weatherStr(p.weather)));
@@ -838,11 +1262,14 @@ void drawEquipment(const Player& p) {
 }
 
 void characterSheet(const Player& p) {
-    vector<string> v;
-    v.push_back(lr(bold(p.name), gray(className(p) + " • ур. " + to_string(p.level))));
-    v.push_back("HP " + bar(p.hp, p.maxHp(), 30, hpColor(p.hp, p.maxHp())) + " " + to_string(p.hp) + "/" + to_string(p.maxHp()));
-    v.push_back("MP " + bar(p.mp, p.maxMp(), 30, Col::BLUE) + " " + to_string(p.mp) + "/" + to_string(p.maxMp()));
-    v.push_back("XP " + bar(p.xp, p.xpNeed(), 30, Col::YELLOW) + " " + to_string(p.xp) + "/" + to_string(p.xpNeed()));
+    vector<string> info;
+    info.push_back(bold(p.name));
+    info.push_back(gray(className(p) + " • ур. " + to_string(p.level)));
+    info.push_back("");
+    info.push_back("HP " + bar(p.hp, p.maxHp(), 20, hpColor(p.hp, p.maxHp())) + " " + to_string(p.hp) + "/" + to_string(p.maxHp()));
+    info.push_back("MP " + bar(p.mp, p.maxMp(), 20, Col::BLUE) + " " + to_string(p.mp) + "/" + to_string(p.maxMp()));
+    info.push_back("XP " + bar(p.xp, p.xpNeed(), 20, Col::YELLOW) + " " + to_string(p.xp) + "/" + to_string(p.xpNeed()));
+    vector<string> v = sideBySide(renderSprite(*classSprite(p.cls)), 20, info);
     v.push_back("");
     v.push_back(padR("Сила: " + bold(to_string(p.str)), 20) + padR("Защита: " + bold(to_string(p.defense())), 20) +
                 "Магия: " + bold(to_string(p.magic())));
@@ -1137,20 +1564,37 @@ double elemMult(const Foe& f, int el) {
     return 1.0;
 }
 
-void drawCombat(const Player& p, const Foe& f, int ePoison, int eStun, int eBurn, int charge, bool known) {
+void drawCombat(const Player& p, const Foe& f, int ePoison, int eStun, int eBurn, int charge, bool known, int flash) {
     vector<string> v;
     string nm = f.boss ? magenta(bold(f.name)) : red(bold(string(f.elite ? "★ " : "") + f.name));
     string et;
     if (ePoison) et += green("[яд] ");
     if (eBurn) et += orange("[горит] ");
     if (eStun) et += yellow("[оглушён]");
-    v.push_back(lr(nm, et));
-    v.push_back(bar(f.hp, f.maxhp, 36, hpColor(f.hp, f.maxhp)) + " " + to_string(max(0, f.hp)) + "/" + to_string(f.maxhp));
+    const vector<string>* sp = enemySprite(f.tmpl);
+    int spW = sp ? (int)(*sp)[0].size() : 0;
+    int infoW = W - 2 - spW - (sp ? 2 : 0);
+    int barW = max(10, infoW - 12);
+    vector<string> info;
+    info.push_back(nm);
+    info.push_back(bar(f.hp, f.maxhp, barW, hpColor(f.hp, f.maxhp)) + " " + to_string(max(0, f.hp)) + "/" + to_string(f.maxhp));
+    info.push_back(et);
+    info.push_back("");
     if (known) {
-        string wk = "Слабость: " + (f.weak ? elemStr(f.weak) : gray("нет"));
-        if (f.resist) wk += "   Сопротивление: " + elemStr(f.resist);
-        v.push_back(wk);
-    } else v.push_back(gray("Слабость: ???  (изучается: 3 победы или удачный удар)"));
+        info.push_back("Слабость: " + (f.weak ? elemStr(f.weak) : gray("нет")));
+        info.push_back(f.resist ? "Сопротивл.: " + elemStr(f.resist) : string(""));
+    } else {
+        info.push_back(gray("Слабость: ???"));
+        info.push_back("");
+    }
+    info.push_back("");
+    if (f.elite) for (auto& l : wrapText(f.affix, infoW)) info.push_back(orange(l));
+    if (sp) {
+        int tintMode = flash ? flash : eStun ? 2 : eBurn ? 3 : ePoison ? 4 : 0;
+        v = sideBySide(renderSprite(*sp, tintMode), spW, info);
+    } else {
+        v = info;
+    }
     v.push_back(gray(rep("┄", W - 2)));
     string pt;
     if (p.poison) pt += green("[яд] ");
@@ -1168,7 +1612,7 @@ void drawCombat(const Player& p, const Foe& f, int ePoison, int eStun, int eBurn
 
 // Возвращает: 1 — победа, 0 — смерть, 2 — бегство
 int combat(Player& p, Foe f, bool arena = false) {
-    int ePoison = 0, eStun = 0, eBurn = 0, eTurn = 0, charge = 20;
+    int ePoison = 0, eStun = 0, eBurn = 0, eTurn = 0, charge = 20, flash = 0;
     bool enraged = false;
     p.ensureBeast();
     bool known = f.tmpl >= 0 && f.tmpl < (int)p.beast.size() && p.beast[f.tmpl] >= 3;
@@ -1201,6 +1645,7 @@ int combat(Player& p, Foe f, bool arena = false) {
         int d = calcDmg(raw * m, magic ? f.def / 2 : f.def);
         f.hp -= d;
         p.maxHit = max(p.maxHit, d);
+        flash = el == EL_FIRE ? 3 : el == EL_ICE ? 2 : el == EL_POISON ? 4 : 1;
         if (m > 1.0) { known = true; say(orange("Слабость! ") + elemStr(el) + gray(" x1.5")); }
         else if (m < 1.0) { known = true; say(gray("Сопротивление: ") + elemStr(el) + gray(" x0.6")); }
         if (canSteal && p.steal() > 0) {
@@ -1215,7 +1660,8 @@ int combat(Player& p, Foe f, bool arena = false) {
     };
 
     while (result < 0) {
-        drawCombat(p, f, ePoison, eStun, eBurn, charge, known);
+        drawCombat(p, f, ePoison, eStun, eBurn, charge, known, flash);
+        flash = 0;
         bool acted = false;
         if (p.stun > 0) {
             bad("Вы оглушены и пропускаете ход!");
@@ -1521,6 +1967,7 @@ vector<int> dailyDeals(int day) {
 }
 
 void shopMenu(Player& p) {
+    showNpc(N_MERCHANT);
     while (true) {
         if (p.dealDay != p.day()) { p.dealDay = p.day(); p.dealMask = 0; }
         struct Offer { int id, price, deal; };
@@ -1537,10 +1984,10 @@ void shopMenu(Player& p) {
         vector<string> v;
         for (size_t i = 0; i < offers.size(); i++) {
             const Offer& o = offers[i];
-            string nm = key((int)i + 1, itemName(o.id)) + (o.deal >= 0 ? orange(" -30%") : "");
+            string nm = padR(key((int)i + 1, ""), 5) + itemName(o.id) + (o.deal >= 0 ? orange(" -30%") : "");
             string pr = (p.gold >= o.price ? yellow(to_string(o.price)) : gray(to_string(o.price))) + " зол.";
             string st = gray(statsStr(ITEMS[o.id]));
-            v.push_back(padR(nm, 33) + padR(st, 19) + padL(pr, 10));
+            v.push_back(padR(nm, 34) + padR(st, 18) + padL(pr, 10));
         }
         v.push_back("");
         v.push_back(lr("Золото: " + yellow(to_string(p.gold)) + gray("   Скидка: " + to_string(p.discount()) + "%"),
@@ -1641,9 +2088,10 @@ void sharpenMenu(Player& p) {
 }
 
 void smithMenu(Player& p) {
+    showNpc(N_SMITH);
     while (true) {
         cout << "\n";
-        panel("Кузница", {"Старый кузнец вытирает руки о фартук."}, Col::ORANGE);
+        rule("Кузница");
         grid({key(1, "Ковать предметы"), key(2, "Заточить оружие"), key(0, "Выйти")}, 3);
         int c = askInt(0, 2);
         if (c == 0) return;
@@ -1663,7 +2111,18 @@ void companionMenu(Player& p) {
     v.push_back(p.comp >= 0 ? "Сейчас с вами: " + cyan(COMPS[p.comp].name) : gray("Спутника нет."));
     v.push_back(gray("Жалованье: " + to_string(UPKEEP) + " зол. в день."));
     v.push_back(lr(p.comp >= 0 ? key(4, "Распустить") : "", key(0, "Назад")));
-    panel("Наёмники", v, Col::CYAN);
+    {
+        vector<vector<string>> im;
+        for (int i = 0; i < 3; i++) im.push_back(renderSprite(*compSprite(COMPS[i].kind)));
+        vector<string> row;
+        for (size_t r = 0; r < im[0].size(); r++) row.push_back(im[0][r] + "  " + im[1][r] + "  " + im[2][r]);
+        string names;
+        for (int i = 0; i < 3; i++) names += (i ? "  " : "") + center(cyan(COMPS[i].name) + (p.comp == i ? green(" ✓") : string("")), 20);
+        row.push_back(names);
+        cout << "\n";
+        panel("Наёмники", row, Col::CYAN);
+    }
+    panel("Условия найма", v, Col::CYAN);
     int c = askInt(0, 4);
     if (c == 0) return;
     if (c == 4) {
@@ -1714,6 +2173,7 @@ void gambleMenu(Player& p) {
 bool saveGame(const Player& p, int slot);
 
 void tavernMenu(Player& p) {
+    showNpc(N_INNKEEPER);
     static const vector<string> rumors = {
         "«Пауки в пещере ядовиты. Берите противоядие!»",
         "«Из драконьей чешуи кузнец куёт лучшие доспехи в мире.»",
@@ -1757,6 +2217,7 @@ void tavernMenu(Player& p) {
 }
 
 void templeMenu(Player& p) {
+    showNpc(N_PRIESTESS);
     while (true) {
         cout << "\n";
         panel("Храм Рассвета",
@@ -1787,6 +2248,7 @@ void templeMenu(Player& p) {
 }
 
 void arenaMenu(Player& p) {
+    showNpc(N_ARENA);
     int fee = 30 + p.level * 5;
     cout << "\n";
     panelText("Арена «Кровавый песок»",
@@ -1873,6 +2335,7 @@ string questProgress(const Player& p, int q) {
 }
 
 void questBoard(Player& p) {
+    showNpc(p.loc == L_PORT ? N_CAPTAIN : N_ELDER);
     while (true) {
         ensureBounty(p);
         struct Opt { int kind, id; };  // 1 взять, 2 сдать, 3 взять заказ, 4 сдать заказ
@@ -2080,7 +2543,7 @@ void eventMerchant(Player& p) {
     static const vector<int> goods = {I_HP_L, I_MP_L, I_ANTIDOTE, I_BOMB, I_ELIXIR, I_HP_S, I_MP_S};
     int id = pickOne(goods);
     int price = max(1, ITEMS[id].price * rnd(70, 110) / 100);
-    say("Вам встречается странствующий торговец. Он предлагает " + itemName(id) + " за " + yellow(to_string(price)) + " зол.");
+    showNpc(N_MERCHANT, "Эй, путник! Взгляни: " + ITEMS[id].name + " всего за " + to_string(price) + " золота!");
     if (!askYesNo("Купить?")) return;
     if (p.gold < price) { bad("У вас не хватает золота."); return; }
     p.gold -= price; p.add(id);
@@ -2144,7 +2607,7 @@ void eventMushroom(Player& p) {
 }
 void eventRiddle(Player& p) {
     const Riddle& r = pickOne(RIDDLES);
-    say("Седой отшельник преграждает путь: «" + r.q + "»");
+    showNpc(N_HERMIT, r.q);
     vector<int> idx = {0, 1, 2};
     shuffle(idx.begin(), idx.end(), rng);
     for (int i = 0; i < 3; i++) say(key(i + 1, r.ans[idx[i]]));
@@ -2311,6 +2774,7 @@ void sellMenu(Player& p) {
 }
 
 void marketMenu(Player& p) {
+    showNpc(N_PORTVENDOR);
     if (p.marketDay != p.day() || p.market.size() != 3) {
         p.marketDay = p.day();
         p.market.clear();
@@ -2356,9 +2820,7 @@ void goldfishWish(Player& p) {
 }
 
 void fishingMenu(Player& p) {
-    cout << "\n";
-    panelText("Причал", "Старый рыбак протягивает вам удочку. «Не торопись, сынок: рыба любит терпеливых. "
-                        "Когда поплавок дрожит — жди. Когда уходит под воду — подсекай!»", Col::BLUE);
+    showNpc(N_FISHER, "Не торопись, сынок: рыба любит терпеливых. Когда поплавок дрожит — жди. Когда уходит под воду — подсекай!");
     while (true) {
         grid({key(1, "Забросить удочку (1 час)"), key(0, "Уйти")}, 2);
         if (askInt(0, 1) == 0) return;
@@ -2495,14 +2957,13 @@ void depthMerchant(Player& p, int floor) {
     int price = ITEMS[gid].price;
     int packPrice = 60 + floor * 10;
     vector<string> v;
-    v.push_back(gray("Закутанная фигура раскладывает товар на плаще."));
     v.push_back(key(1, itemName(gid)) + "  " + (p.gold >= price ? yellow(to_string(price)) : gray(to_string(price))) + " зол.");
     v.push_back("    " + gray(statsStr(ITEMS[gid])));
     v.push_back(key(2, "Мешок припасов (2 больших зелья, 1 бомба)") );
     v.push_back("    " + (p.gold >= packPrice ? yellow(to_string(packPrice)) : gray(to_string(packPrice))) + " зол.");
     v.push_back(key(0, "Уйти"));
-    cout << "\n";
-    panel("Тёмный торговец", v, Col::YELLOW);
+    showNpc(N_DARKMERCHANT);
+    panel("Товары", v, Col::YELLOW);
     int c = askInt(0, 2);
     if (c == 1) {
         if (p.gold < price) { bad("Не хватает золота."); return; }
@@ -2517,7 +2978,7 @@ void depthMerchant(Player& p, int floor) {
 }
 
 void drawDepthHud(const Player& p, int floor, int room, int rooms) {
-    vector<string> v;
+    vector<string> v = renderScene(p, 9);
     v.push_back(lr(bold("Этаж " + to_string(floor)) + gray(room > rooms ? "   зал стража" : "   комната " + to_string(room) + "/" + to_string(rooms)),
                    gray("пройдено: " + to_string(p.bestFloor)) + "  " + yellow("● " + to_string(p.gold))));
     v.push_back("HP " + bar(p.hp, p.maxHp(), 30, hpColor(p.hp, p.maxHp())) + " " + to_string(p.hp) + "/" + to_string(p.maxHp()));
@@ -2863,7 +3324,15 @@ void newCharacter(Player& p) {
         v.push_back("    " + gray(CLASSES[i].passive));
     }
     cout << "\n";
-    panel("Выберите класс", v, Col::YELLOW);
+    {
+        vector<vector<string>> im;
+        for (int i = 0; i < 3; i++) im.push_back(renderSprite(*classSprite(i)));
+        vector<string> row;
+        for (size_t r = 0; r < im[0].size(); r++) row.push_back(im[0][r] + "  " + im[1][r] + "  " + im[2][r]);
+        row.push_back(center(key(1, bold(CLASSES[0].name)), 20) + "  " + center(key(2, bold(CLASSES[1].name)), 20) + "  " + center(key(3, bold(CLASSES[2].name)), 20));
+        panel("Выберите героя", row, Col::YELLOW);
+    }
+    panel("Классы", v, Col::YELLOW);
     p.cls = askInt(1, (int)CLASSES.size()) - 1;
     auto& c = CLASSES[p.cls];
     p.baseHp = c.hp; p.baseMp = c.mp; p.str = c.str; p.def = c.def; p.intl = c.intl; p.agi = c.agi;
@@ -2896,13 +3365,13 @@ void gameLoop(Player& p) {
         if (p.loc == L_PORT) {
             menu.push_back({"Рынок", [&] { marketMenu(p); }});
             menu.push_back({"Причал: рыбалка", [&] { fishingMenu(p); }});
-            menu.push_back({"Кухня", [&] { craftMenu(p, "Кухня порта", COOK, true); }});
+            menu.push_back({"Кухня", [&] { showNpc(N_COOK); craftMenu(p, "Кухня порта", COOK, true); }});
             menu.push_back({"Таверна", [&] { tavernMenu(p); }});
             menu.push_back({"Доска заданий", [&] { questBoard(p); }});
         } else if (L.town) {
             menu.push_back({"Лавка торговца", [&] { shopMenu(p); }});
             menu.push_back({"Кузница", [&] { smithMenu(p); }});
-            menu.push_back({"Алхимик", [&] { craftMenu(p, "Алхимическая лавка", ALCH, true); }});
+            menu.push_back({"Алхимик", [&] { showNpc(N_ALCHEMIST); craftMenu(p, "Алхимическая лавка", ALCH, true); }});
             menu.push_back({"Таверна", [&] { tavernMenu(p); }});
             menu.push_back({"Храм", [&] { templeMenu(p); }});
             menu.push_back({"Арена", [&] { arenaMenu(p); }});
@@ -2935,12 +3404,14 @@ void gameLoop(Player& p) {
 }
 
 void initTerminal(int argc, char** argv) {
-    bool force = false;
+    bool force = false, force256 = false, forceTrue = false;
     useColor = true;
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         if (a == "--nocolor") useColor = false;
         if (a == "--color") force = true;
+        if (a == "--256") force256 = true;
+        if (a == "--truecolor") forceTrue = true;
     }
     if (getenv("NO_COLOR") && !force) useColor = false;
 #ifdef _WIN32
@@ -2954,7 +3425,68 @@ void initTerminal(int argc, char** argv) {
 #else
     if (!isatty(fileno(stdout)) && !force) useColor = false;
 #endif
+    colorDepth = 0;
+    if (useColor) {
+        colorDepth = 1;  // по умолчанию 256 цветов — работает почти везде
+        string ct = getenv("COLORTERM") ? getenv("COLORTERM") : "";
+        if (ct.find("truecolor") != string::npos || ct.find("24bit") != string::npos || forceTrue) colorDepth = 2;
+#ifdef _WIN32
+        colorDepth = 2;
+#endif
+        if (force256) colorDepth = 1;
+    }
     if (const char* seed = getenv("RPG_SEED")) rng.seed((unsigned)atoi(seed));
+}
+
+// ============================================================================
+//  ТИТУЛЬНЫЙ ЭКРАН: дракон и логотип блочным шрифтом с градиентом
+// ============================================================================
+vector<string> utf8chars(const string& s) {
+    vector<string> out;
+    for (size_t k = 0; k < s.size();) {
+        size_t len = 1;
+        unsigned char c = (unsigned char)s[k];
+        if (c >= 0xF0) len = 4; else if (c >= 0xE0) len = 3; else if (c >= 0xC0) len = 2;
+        out.push_back(s.substr(k, len));
+        k += len;
+    }
+    return out;
+}
+void drawLogoLine(const string& text, RGB c1, RGB c2) {
+    static const map<string, vector<string>> F = {
+        {"Х", {"#...#", ".#.#.", "..#..", ".#.#.", "#...#"}}, {"Р", {"####.", "#...#", "####.", "#....", "#...."}},
+        {"О", {".###.", "#...#", "#...#", "#...#", ".###."}}, {"Н", {"#...#", "#...#", "#####", "#...#", "#...#"}},
+        {"И", {"#...#", "#..##", "#.#.#", "##..#", "#...#"}}, {"К", {"#..#.", "#.#..", "##...", "#.#..", "#..#."}},
+        {"Г", {"####.", "#....", "#....", "#....", "#...."}}, {"А", {".###.", "#...#", "#####", "#...#", "#...#"}},
+        {"Т", {"#####", "..#..", "..#..", "..#..", "..#.."}}, {"I", {"###", ".#.", ".#.", ".#.", "###"}},
+    };
+    vector<string> rows(5);
+    for (auto& ch : utf8chars(text)) {
+        if (ch == " ") { for (auto& r : rows) r += "   "; continue; }
+        auto it = F.find(ch);
+        if (it == F.end()) continue;
+        for (int i = 0; i < 5; i++) rows[i] += it->second[i] + ".";
+    }
+    int cols = (int)rows[0].size() - 1;
+    for (int i = 0; i < 5; i++) {
+        string line(max(0, (W + 2 - cols) / 2), ' ');
+        for (int x = 0; x < cols; x++) {
+            if (rows[i][x] != '#') { line += ' '; continue; }
+            if (colorDepth == 0) { line += "█"; continue; }
+            RGB c = mixc(mixc(c1, c2, (double)x / max(1, cols - 1)), RGB{90, 30, 20}, i * 0.07);
+            line += fgc(c) + "█";
+        }
+        cout << line << (colorDepth ? "\033[0m" : "") << "\n";
+    }
+}
+void showTitle() {
+    cout << "\n";
+    for (auto& l : renderSprite(spr::DRAGON)) cout << string((W + 2 - 30) / 2, ' ') << l << "\n";
+    cout << "\n";
+    drawLogoLine("ХРОНИКИ", RGB{255, 220, 110}, RGB{255, 120, 50});
+    cout << "\n";
+    drawLogoLine("ИГНАТОРА II", RGB{255, 150, 60}, RGB{230, 60, 50});
+    cout << "\n" << center(gradientText("•  т е к с т о в а я   R P G  •", RGB{200, 200, 220}, RGB{120, 130, 160}), W + 2) << "\n";
 }
 
 int main(int argc, char** argv) {
@@ -2962,9 +3494,7 @@ int main(int argc, char** argv) {
     initItems(); initSkills(); initEnemies(); initLocs(); initQuests();
 
     Player p;
-    cout << "\n";
-    banner("ХРОНИКИ ИГНАТОРА II", Col::YELLOW);
-    cout << center(gray("текстовая RPG"), W + 2) << "\n";
+    showTitle();
     while (true) {
         cout << "\n";
         grid({key(1, "Новая игра"), key(2, "Загрузить игру"), key(3, "Справка"), key(0, "Выход")}, 2);
